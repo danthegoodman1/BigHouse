@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Renders each chart in charts.html to <chart>-light.png and <chart>-dark.png
-# at 2x, for the README. Needs Firefox, ImageMagick, and network access for
+# at 2x, for the README and KEEPER.md. Needs Firefox, ImageMagick, and network access for
 # the fonts. Edit the data in charts.html, then run this script.
 set -euo pipefail
 
@@ -24,3 +24,7 @@ capture fleet light '#ffffff' 1800
 capture fleet dark '#0d1117' 1800
 capture metadata light '#ffffff' 2000
 capture metadata dark '#0d1117' 2000
+capture keeper light '#ffffff' 2100
+capture keeper dark '#0d1117' 2100
+capture tail light '#ffffff' 2100
+capture tail dark '#0d1117' 2100

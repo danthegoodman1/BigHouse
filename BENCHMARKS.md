@@ -1,6 +1,6 @@
 # Benchmarks
 
-Two benchmarks ran on the machine below: `demo/bench` times queries through the query API at each fleet size, and `tests/bench.py` compares `inodedb` metadata with `local` and measures shared writers.
+Two benchmarks ran on the machine below: `demo/bench` times queries through the query API at each fleet size, and `tests/bench.py` compares `inodedb` metadata with `local` and measures shared writers. [KEEPER.md](KEEPER.md) compares ClickHouse Keeper with InodeDB on FoundationDB on the same machine.
 
 ## Machine
 

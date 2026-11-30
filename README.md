@@ -99,6 +99,22 @@ An `inodedb` insert is durable when it returns: it makes one InodeDB commit, whi
 | Freed blobs | Deleted once no reader's lease can reach them | Deleted once the transaction commits | Deleted once the transaction commits |
 | Commit | One fenced, all-or-nothing batch | Local file writes | Writes to the bucket |
 
+## Why not Keeper
+
+[KEEPER.md](KEEPER.md) replays ClickHouse 26.10's own metadata requests, `ReplicatedMergeTree`'s against ClickHouse Keeper and the `inodedb` disk's against InodeDB on FoundationDB, each store with three copies on one machine:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/keeper-dark.png">
+  <img src="docs/images/keeper-light.png" alt="Inserts a second from 1 writer: Keeper 32 with 1 replica per table and 20 with 2, InodeDB on FoundationDB 177. From 16 writers: 193, 230 and 954. At 200 inserts a second over 200 tables, the median insert takes 68.5 ms on Keeper and 11.5 ms on InodeDB, and p99.9 573 ms and 276 ms. With 10,000 tables, p99 is 673 ms and 145 ms, and the longest insert 1,289 ms and 530 ms.">
+</picture>
+
+- **Throughput and latency.** A Keeper insert waits for three round trips in turn, two of them quorum writes, and InodeDB's for one commit. InodeDB takes 177 inserts a second from one writer, against Keeper's 20 to 32, and 954 from 16, against 193 to 230; at 200 inserts a second, its median insert takes 11.5 ms against Keeper's 68.5 ms.
+- **Tails.** Over ten minutes, Keeper's p99.9 is 573 ms against 276 ms, and its worst stalls follow its snapshots. With 10,000 tables, Keeper's p99 reaches 673 ms against InodeDB's 145 ms.
+- **Tenants.** Each Keeper server holds every tenant's tree in memory, 5.3 GiB for 10,000 tables, snapshots all of it every 100,000 log entries, and loads all of it before it serves after a restart. Each replica of a table adds 3 to 4 Keeper writes per insert; BigHouse's readers add none.
+- **Failures.** Killing Keeper's leader stalled inserts for 8.4 s and replaced every server's session. Killing InodeDB's writer stalled them for 7.0 s at the default 5 s lease, or 1.7 s at a 600 ms lease, with no session to replace.
+
+InodeDB costs more in places, which [KEEPER.md](KEEPER.md#where-inodedb-costs-more) lists: one noisy tenant slows the others more, its inline files take more write bandwidth and disk, and shared writers of one hot table retry on its block number.
+
 ## Quick start
 
 ```console
@@ -174,6 +190,7 @@ The query API takes `--port` (8080) and `--slots` (16), and reads the disk's loc
 - [demo/README.md](demo/README.md): the demo, step by step, and what happens per query.
 - [PRODUCTION.md](PRODUCTION.md): each part of the demo in production, InodeDB keys and their TTLs, a query's steps as a durable workflow, fleet hosts, and S3.
 - [BENCHMARKS.md](BENCHMARKS.md): every benchmark result, the machine, and the commands to reproduce them.
+- [KEEPER.md](KEEPER.md): ClickHouse Keeper against InodeDB on FoundationDB, on ClickHouse's own metadata requests.
 - [PLAN.md](PLAN.md): the development plan, with the evidence for each finished item and the work that remains.
 
 ## Development
@@ -195,13 +212,14 @@ python3 tests/replicas.py                         # a replica sees the writer's 
 python3 tests/discovery.py                        # fleets attach the writer's databases from InodeDB
 python3 tests/parity.py                           # ClickHouse's stateless tests on both metadata types
 python3 tests/bench.py [--tmpfs] [--shared]       # inserts and cold start against local metadata, or shared writers
+python3 tests/keeper.py all                       # Keeper against InodeDB on FoundationDB (KEEPER.md); starts its own stores
 python3 demo/e2e.py                               # the query API answers as the writer does at 1, 2, 4 and 8 servers
 demo/bench                                        # the query API's timings at each fleet size
-docs/images/render.sh                             # the README's charts, from docs/images/charts.html
+docs/images/render.sh                             # the charts in the README and KEEPER.md, from docs/images/charts.html
 scripts/dev-down                                  # scripts/dev-down --wipe also deletes the data in .dev/
 ```
 
-`scripts/clickhouse-build unit_tests_dbms` builds the unit tests. `tests/claims.py` pauses s3proxy, so run it alone, and `tests/parity.py` needs FUSE (`fusermount3`). The README's charts come from the data in `docs/images/charts.html`; `docs/images/render.sh` renders each in both themes with headless Firefox and ImageMagick.
+`scripts/clickhouse-build unit_tests_dbms` builds the unit tests. `tests/claims.py` pauses s3proxy, so run it alone, and `tests/parity.py` needs FUSE (`fusermount3`). The charts in the README and KEEPER.md come from the data in `docs/images/charts.html`; `docs/images/render.sh` renders each in both themes with headless Firefox and ImageMagick.
 
 | Path | Contents |
 |---|---|
@@ -210,6 +228,7 @@ scripts/dev-down                                  # scripts/dev-down --wipe also
 | `inodedb/` | Submodule: InodeDB |
 | `bighouse/` | `stack.py` (keys, disk configs, servers), `catalog.py` (the writer's databases in InodeDB), `fleet.py` (slots, the pool of blank servers, fleets), `api.py` (the query API) |
 | `tests/` | The suites above |
+| `bench/` | The load generator for `tests/keeper.py`: `ReplicatedMergeTree`'s Keeper requests and the `inodedb` disk's InodeDB batches |
 | `demo/` | `up`, `down`, `load`, `bench`, `e2e.py` |
 | `scripts/` | `clickhouse-build`, `inodedb-build`, `dev-up`, `dev-down` |
 
