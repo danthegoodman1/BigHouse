@@ -1,0 +1,17 @@
+[package]
+name = "metabench"
+description = "ClickHouse-shaped metadata work against ClickHouse Keeper and InodeDB."
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+bytes = "1.10"
+futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
+hdrhistogram = { version = "7.5", default-features = false }
+inodedb-client = { path = "../inodedb/crates/client" }
+serde_json = "1"
+tokio = { version = "1.53", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync"] }
+
+[profile.release]
+debug = 1
