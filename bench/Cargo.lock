@@ -351,7 +351,7 @@ dependencies = [
 
 [[package]]
 name = "inodedb-client"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "bytes",
  "getrandom",
@@ -365,7 +365,7 @@ dependencies = [
 
 [[package]]
 name = "inodedb-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "bytes",
  "xxhash-rust",
@@ -373,7 +373,7 @@ dependencies = [
 
 [[package]]
 name = "inodedb-proto"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "prost",
  "tonic",
@@ -382,7 +382,7 @@ dependencies = [
 
 [[package]]
 name = "inodedb-transport"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "bytes",
  "h2",
