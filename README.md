@@ -208,6 +208,7 @@ python3 tests/fence.py                            # a second writer takes the di
 python3 tests/shared.py [--kill-rounds N]         # shared writers: inserts, merges, claims, fences and kills
 python3 tests/wide.py                             # parts of more files than one commit holds: inserts, merges and kills
 python3 tests/startup.py                          # what attaching the disk starts: no S3 client before a blob, gRPC's threads
+python3 tests/refresh.py                          # a refresh loads many parts side by side, and a failed one loses none
 python3 tests/replicas.py                         # a replica sees the writer's parts and drops, and outlives its cleanup
 python3 tests/discovery.py                        # fleets attach the writer's databases from InodeDB
 python3 tests/parity.py                           # ClickHouse's stateless tests on both metadata types
