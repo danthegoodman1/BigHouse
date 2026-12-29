@@ -38,7 +38,7 @@ A disk has one exclusive writer, or several shared writers that insert and merge
 | `src/Disks/DiskType.h`, `src/Disks/DiskType.cpp` | `MetadataStorageType::InodeDB` and its `"inodedb"` name. | Registration. |
 | `src/Disks/DiskObjectStorage/MetadataStorages/MetadataStorageFactory.cpp` | Calls `registerMetadataStorageFromInodeDB`. | Registration. |
 | `src/CMakeLists.txt` | Adds the `InodeDB` sources and the generated gRPC library. | Build. |
-| `src/Storages/MergeTree/MergeTreeData.cpp` | `refreshDataPartsOnce` drops active parts that vanished from an `inodedb` disk's listing; partition `ALTER`s accept `InodeDB`. | Replicas see drops, merges and truncation. |
+| `src/Storages/MergeTree/MergeTreeData.cpp` | `refreshDataPartsOnce` drops active parts that vanished from an `inodedb` disk's listing, those merged away once the merged part has loaded; partition `ALTER`s accept `InodeDB`. | Replicas see drops, merges and truncation. |
 | `src/Disks/DiskObjectStorage/MetadataStorages/IMetadataStorage.h` | `getInlineFileMaxBytes`, default 0; `getInlineTransactionMaxBytes`, the inline bytes a commit of so many operations holds, default unlimited; `getCommitMaxOperations`, the operations one commit holds, default any number; a transaction's `commitStage` and `requireStage`. | A metadata storage sets the inline threshold and the room in one commit, and commits a larger transaction in stages. |
 | `src/Disks/DiskObjectStorage/MetadataStorages/Cache/MetadataStorageFromCacheObjectStorage.{h,cpp}`, `src/Disks/MetadataStorageWithPathWrapper.h` | Delegate `getInlineFileMaxBytes` and `getInlineTransactionMaxBytes`; the `cache` wrapper also delegates `getCommitMaxOperations`, `commitStage` and `requireStage`. | Inline files under the `cache` and path wrappers, and staged commits under `cache`. |
 | `src/Disks/DiskObjectStorage/DiskObjectStorageTransaction.{h,cpp}` | `writeFile` inlines up to the larger of the write settings' and the metadata storage's threshold. At commit, `spillInlineWrites` writes the largest inline files to blobs until the rest fit `getInlineTransactionMaxBytes`. Each operation names the paths it changes and the blobs it hands to the metadata; `commitStages` commits the leading operations that change the staging directory alone, in stages, until the rest fits one commit, and `undo` leaves the blobs of committed stages. | Inline files, parts of thousands of files within one InodeDB commit, and larger parts in several. |
@@ -47,6 +47,7 @@ A disk has one exclusive writer, or several shared writers that insert and merge
 | `src/Storages/MergeTree/DataPartStorageOnDiskBase.cpp` | `rename` sets the directory's modification time and moves it in one disk transaction when the part has none open. | One InodeDB commit per rename, not two. |
 | `src/Storages/MergeTree/IDataPartStorage.h`, `src/Storages/MergeTree/DataPartStorageOnDiskFull.{h,cpp}` | `commitsNewPartWithRename`, true for a full part's storage on an `inodedb` disk. `beginTransaction` names a temporary part's directory as the transaction's staging directory, and `precommitTransaction` commits its stages. | Asks `MergeTreeSink` to commit a part's files with its rename. A large part's stages commit ahead of the table's parts lock. |
 | `src/Storages/MergeTree/MergeTreeSink.cpp` | `finishDelayedChunk` leaves the part's transaction open when its storage asks, so `commitPart` commits the files with the rename, and undoes the transaction of a part that is not added. | One InodeDB commit per insert, not two. |
+| `src/Storages/MergeTree/checkDataPart.cpp` | `isRetryableException` counts S3's refusals of a request's credentials with faults of the network, and `checkDataPart` throws every error it counts. | A part whose reads S3 refuses is whole. Taken for broken, it left the answers of a server that attached, and a writer moved it to `detached`. A check that read nothing must not pass. |
 | `src/IO/ReadBufferFromFileView.{h,cpp}` | `resizeWorkingBuffer` starts the buffer at the file's first byte. | A file read from an inline `data.packed` counts its own bytes, which `CHECK TABLE` compares with `checksums.txt`. |
 | `src/Backups/BackupEntryWithChecksumCalculation.cpp` | A non-empty file without blobs takes its checksum from its bytes. | Backups of inline files. |
 | `src/Common/ProfileEvents.cpp` | `InodeDB*` events, among them `InodeDBCommitStages` and shared writers' `InodeDBCommitConflicts`, `InodeDBCommitRetries`, `InodeDBClaimsTaken` and `InodeDBClaimsLost`. | Call counts in `system.events`. |
@@ -72,7 +73,7 @@ A disk has one exclusive writer, or several shared writers that insert and merge
 - **Features.** `tests/features.py` runs each feature scenario on both metadata types in one server and requires equal answers, then checks restart and blob cleanup.
 - **Crash.** `tests/crash.py` kills the writer with `SIGKILL` under a mixed workload, restarts it, and checks `CHECK TABLE`, acknowledged batches, partial batches and blobs that records name.
 - **Replicas.** `tests/replicas.py`: a writer and a replica; new parts appear, drops vanish, and queries outlive the writer's cleanup.
-- **Refreshes.** `tests/refresh.py`: a replica 20 ms from S3 refreshes a table that gained 30 parts, by the server's own counters; a refresh whose middle part is slow, and one whose middle part fails to load.
+- **Refreshes.** `tests/refresh.py`: a replica 20 ms from S3 refreshes a table that gained 30 parts, by the server's own counters; a refresh whose middle part is slow, and one whose middle part fails to load; a refresh, a writer's attach and a `CHECK TABLE` while S3 refuses a read; and a merged part that S3 refuses, or that is broken.
 - **Shared writers.** `tests/shared.py`: one scenario per Phase 7 gate, a kill loop, and one per hazard, which runs once with its protection and once with a failpoint that removes it, where the hazard must appear.
 - **Large parts.** `tests/wide.py`: parts of 10,000 to 41,000 files through inserts, merges and a mutation, on an exclusive writer and on shared writers; a kill after each stage; another writer's cleanup and a new exclusive writer between two stages.
 - **Fresh processes.** `tests/startup.py`: a server whose only disk is `inodedb` builds no S3 client until its first blob, through its start, a config reload and a restart, and `inodedb_grpc_threads` sets the threads gRPC's pool keeps, counted by stack in `system.stack_trace`. libch's `operations` benchmark measures the forked insert the changes serve.
@@ -515,3 +516,39 @@ Status ledger:
 | Complete | Gate | Existing suites | On `52ad9d8e8` and InodeDB `5a3ea9f`: wide 77 of 77; features 23 of 23; fence 4 of 4; replicas 10 of 10; discovery 21 of 21; startup 13 of 13; crash 30 of 30 rounds; claims 3 of 3; shared 120 of 120, with 15,634 inserts acknowledged across 30 kills; `demo/e2e.py` 28 of 28. |
 | Complete | Test | ClickHouse's stateless tests of refreshes | `03362`, `04089`, `04318`, `04371`, `04421` and `04545` pass on `cb28ee4f9`, which lacks the change, and on `52ad9d8e8` (`stateless.log`). They make `local` disks of their own outside the directory `tests/parity.py` allows, so they ran on a server that allows it. |
 | Not Started | Test | The gtests, `tests/parity.py` and `tests/bench.py` in full | The change touches the refresh of a table whose parts another server writes. The gtests cover the `inodedb` metadata storage, and the parity and bench suites run one server that writes its own tables. |
+
+## Phase 11: A Read That S3 Refuses
+
+Goal:
+A part stays in its table when S3 refuses one of its reads, as it does once temporary credentials have run out. ClickHouse took such a part for broken: a server that attached answered without it, a writer moved it to `detached`, and a refresh added the parts behind it. A replica also dropped the parts merged into one before it loaded that one, so a refused read left it without the rows of both.
+
+Scope:
+- 11A: `isRetryableException` counts S3's refusals (`AccessDenied`, `InvalidAccessKeyId` and an invalid signature) with faults of the network. Attaching a table then fails with S3's error, and a refresh adds the parts before the refused one and tries again.
+- 11B: `checkDataPart` throws every retryable error, where it answered with no checksums. `CHECK TABLE` fails when it cannot read a part, and a load of a part without `checksums.txt` writes none.
+- 11C: `refreshDataPartsOnce` keeps a part that was merged away, and the patches that apply to it, until the merged part joins the table. When the merged part is broken, the parts merged away leave before its listed sources load. A dropped part follows the same rule while the empty part that covers it is listed, so its rows too stay until a refresh succeeds. Vanished parts that no listed part covers leave before any part loads.
+- 11D: `tests/refresh.py refused` and `merged`, through a proxy that answers for one object with an error.
+
+Out of scope:
+- An object S3 does not find. ClickHouse takes its part for broken, so a disk's bucket must be consistent for every server that uses it. S3 answers 404 only to credentials that may list the bucket, and 403 to others: grant `s3:ListBucket`, or a lost object keeps its table from attaching.
+- `ReplicatedMergeTree`, whose load of parts that Keeper does not list takes any failed read for a broken part.
+- Refreshes that fail for longer than `inodedb_lease_lag_ms`, 10 minutes. The writer may then delete the files of parts merged away, and a query that reads them fails. So does one whose parts' records have left the metadata cache (`inodedb_cache_bytes`), since the writer has removed them from InodeDB.
+
+Completion gate:
+While S3 refuses any one file a part loads from, an attach fails, and a refresh adds nothing behind that part and takes no row or update from queries. Once S3 answers again, every server finds every part. BigHouse's suites pass.
+
+Testing plan:
+- `tests/refresh.py refused merged`, on this fork commit and on earlier ones, where each new check must fail.
+- ClickHouse's stateless tests of refreshes and of `CHECK TABLE`.
+- Every other suite but parity, the benchmarks and the gtests.
+
+Status ledger:
+
+| Status | Type | Item | Evidence / Gap |
+| --- | --- | --- | --- |
+| Complete | Work | 11A | Fork `9ced489d9`, in `checkDataPart.cpp`. |
+| Complete | Work | 11B, 11C | Fork `03bc82de2`, in `checkDataPart.cpp` and `MergeTreeData.cpp`. |
+| Complete | Test | 11D: `refused` | On `03bc82de2` each of the 16 files that a part and its projection load from is refused to a refresh in turn, and `checksums.txt` to a writer that attaches; a `CHECK TABLE` meets a refused `data.bin`, a refused `serialization.json`, a wrong signature and a cut connection. Every check passes. On `52ad9d8e8` the replica adds 14 parts behind the refused one, and the writer moves it to `detached/broken-on-start_all_18_18_0` (`refused_before.log`). |
+| Complete | Test | 11D: `merged` | On `03bc82de2` the replica keeps three rows and their update while S3 refuses the merged part, and reads the three parts still listed when the merged one is broken. On `0f05059d5`, which lacks 11C, the replica answers with no rows while S3 refuses the merged part. |
+| Complete | Gate | Existing suites | On `03bc82de2` and InodeDB `5a3ea9f`: wide 77 of 77; features 23 of 23; fence 4 of 4; replicas 10 of 10; discovery 21 of 21; startup 13 of 13; refresh 29 of 29; crash 30 of 30 rounds; claims 3 of 3; shared 120 of 120, with 12,089 inserts acknowledged across 30 kills; `demo/e2e.py` 28 of 28. |
+| Complete | Test | ClickHouse's stateless tests | On `03bc82de2` the six tests of refreshes that Phase 10 names pass, and 20 of 23 that use `CHECK TABLE`. `03145`, `03251` and `03312` fail there and on `52ad9d8e8`: the server they ran on has no backup disk, no `clickhouse-format` and no storage for users. |
+| Not Started | Test | The gtests, `tests/parity.py` and `tests/bench.py` in full | The gtests cover the `inodedb` metadata storage, which the change leaves alone, and the parity and bench suites run one server that writes its own tables and whose reads succeed. |
